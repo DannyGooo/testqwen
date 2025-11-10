@@ -11,6 +11,7 @@ NUM_DEVICES=8
 GRAD_ACCUM_STEPS=$((GLOBAL_BATCH_SIZE / (BATCH_PER_DEVICE * NUM_DEVICES)))
 
 export PYTHONPATH=src:$PYTHONPATH
+export TRITON_CACHE_DIR=/scratch3/len091/.triton/autotune
 
 deepspeed src/train/train_dpo.py \
     --dpo_loss "sigmoid" \

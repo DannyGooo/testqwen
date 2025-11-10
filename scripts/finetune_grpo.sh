@@ -5,6 +5,7 @@
 MODEL_NAME="Qwen/Qwen2.5-VL-3B-Instruct"
 
 export PYTHONPATH=src:$PYTHONPATH
+export TRITON_CACHE_DIR=/scratch3/len091/.triton/autotune
 
 deepspeed src/train/train_grpo.py \
     --deepspeed scripts/zero3.json \

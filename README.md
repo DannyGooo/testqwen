@@ -39,7 +39,7 @@ and [Qwen3-VL](https://huggingface.co/Qwen/Qwen3-VL-4B-Thinking) with only using
 
 ## Table of Contents
 
-- [Fine-tuning Qwen2-VL Series](#fine-tuning-qwen2-vl-series)
+- [Fine-tuning Qwen-VL Series](#fine-tuning-qwen-vl-series)
   - [Other projects](#other-projects)
   - [Update](#update)
   - [Table of Contents](#table-of-contents)
@@ -58,6 +58,10 @@ and [Qwen3-VL](https://huggingface.co/Qwen/Qwen3-VL-4B-Thinking) with only using
       - [Merge LoRA Weights](#merge-lora-weights)
   - [DPO Finetuning](#dpo-finetuning)
   - [GRPO Finetuning](#grpo-finetuning)
+    - [Prerequisites](#prerequisites)
+  - [Classification Finetuning](#classification-finetuning)
+    - [⚠️This is an experimental feature.](#️this-is-an-experimental-feature)
+      - [Experimental Features](#experimental-features)
   - [Inference](#inference)
     - [Gradio Infernce (WebUI)](#gradio-infernce-webui)
   - [Issue for libcudnn error](#issue-for-libcudnn-error)
@@ -98,25 +102,25 @@ docker run --gpus all -it -v /host/path:/docker/path --name vlm --ipc=host john1
 
 - Ubuntu 22.04
 - Nvidia-Driver 550.120
-- Cuda version 12.8
+- Cuda version 12.1
 
 Install the required packages using `environment.yaml`.
 
 ### Using `requirements.txt`
 
 ```bash
-pip install -r requirements.txt -f https://download.pytorch.org/whl/cu128
+pip install -r requirements.txt -f https://download.pytorch.org/whl/cu121
 pip install qwen-vl-utils
-pip install flash-attn --no-build-isolation
+pip install flash-attn==2.7.3 --no-build-isolation
 ```
 
 ### Using `environment.yaml`
 
 ```bash
 conda env create -f environment.yaml
-conda activate train
+conda activate qwen3vl-flash-attn
 pip install qwen-vl-utils
-pip install flash-attn --no-build-isolation
+pip install flash-attn==2.7.3 --no-build-isolation
 ```
 
 **Note:** You should install flash-attn after installing the other packages.

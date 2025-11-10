@@ -1,6 +1,7 @@
 import os
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 from transformers import Trainer
 from transformers.trainer import (
@@ -16,6 +17,18 @@ from transformers.pytorch_utils import (
     ALL_LAYERNORM_LAYERS
 )
 from train.train_utils import get_peft_state_maybe_zero_3, get_peft_state_non_lora_maybe_zero_3
+from loss.unlikelihood_loss import (
+    UnlikelihoodTrainingLoss,
+    ContrastiveRepetitionLoss,
+    EntropyRegularizedLoss,
+    HybridAntiRepetitionLoss,
+)
+
+# Try to import IGNORE_INDEX from constants, fallback to -100
+try:
+    from constants import IGNORE_INDEX
+except ImportError:
+    IGNORE_INDEX = -100
 
 def maybe_zero_3(param, ignore_status=False, name=None):
     from deepspeed import zero
@@ -35,6 +48,118 @@ class QwenSFTTrainer(Trainer):
 
     def __init__(self, *args, **kwargs):
         super(QwenSFTTrainer, self).__init__(*args, **kwargs)
+
+        # Initialize custom loss function if specified
+        self.custom_loss_fn = None
+        if hasattr(self.args, 'loss_type') and self.args.loss_type != "cross_entropy":
+            from loss.loss_factory import get_loss_function
+            self.custom_loss_fn = get_loss_function(self.args)
+            logger.info(f"Using custom loss function: {self.args.loss_type}")
+
+        # Enable hidden states output if using contrastive or hybrid loss
+        self.output_hidden_states = False
+        if hasattr(self.args, 'loss_type'):
+            if self.args.loss_type in ["contrastive", "hybrid", "hybrid_anti_repetition"]:
+                self.output_hidden_states = True
+                logger.info("Enabled hidden states output for contrastive/hybrid loss")
+
+    def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
+        """
+        Override compute_loss to support custom anti-repetition losses
+
+        This method handles:
+        - Standard cross-entropy (default)
+        - Unlikelihood training (token + n-gram repetition penalties)
+        - Contrastive loss (representation diversity)
+        - Entropy regularized loss (output diversity)
+        - Hybrid loss (combines all approaches)
+        """
+        # Use default behavior if no custom loss
+        if self.custom_loss_fn is None:
+            return super().compute_loss(model, inputs, return_outputs, num_items_in_batch)
+
+        # Extract labels before forward pass
+        labels = inputs.get("labels")
+
+        # Remove labels from inputs to force model to return logits
+        # (when labels are present, model computes loss internally and may not return logits)
+        inputs_without_labels = {k: v for k, v in inputs.items() if k != "labels"}
+
+        # Forward pass with optional hidden states
+        if self.output_hidden_states:
+            # Enable hidden states for contrastive/hybrid losses
+            outputs = model(**inputs_without_labels, output_hidden_states=True)
+        else:
+            outputs = model(**inputs_without_labels)
+
+        # Extract logits
+        logits = outputs.logits if hasattr(outputs, "logits") else outputs[0]
+
+        # Handle causal LM shift (predict next token)
+        if labels is not None:
+            shift_logits = logits[..., :-1, :].contiguous()
+            shift_labels = labels[..., 1:].contiguous()
+        else:
+            shift_logits = logits
+            shift_labels = None
+
+        # Compute loss based on loss type
+        if isinstance(self.custom_loss_fn, UnlikelihoodTrainingLoss):
+            # Unlikelihood needs input_ids for checking repetition
+            input_ids = inputs.get("input_ids")
+            if input_ids is not None:
+                shift_input_ids = input_ids[..., :-1].contiguous()
+            else:
+                shift_input_ids = None
+
+            loss = self.custom_loss_fn(shift_logits, shift_labels, shift_input_ids)
+
+        elif isinstance(self.custom_loss_fn, ContrastiveRepetitionLoss):
+            # Contrastive needs hidden states
+            if hasattr(outputs, 'hidden_states') and outputs.hidden_states is not None:
+                # Use last layer hidden states
+                hidden_states = outputs.hidden_states[-1]
+                shift_hidden = hidden_states[..., :-1, :].contiguous()
+
+                # Compute CE loss first
+                ce_loss = F.cross_entropy(
+                    shift_logits.view(-1, shift_logits.size(-1)),
+                    shift_labels.view(-1),
+                    ignore_index=IGNORE_INDEX
+                )
+
+                # Add contrastive component
+                loss = self.custom_loss_fn(shift_hidden, shift_labels, ce_loss=ce_loss)
+            else:
+                # Fallback to CE if hidden states not available
+                logger.warning("Hidden states not available for contrastive loss, using CE instead")
+                loss = F.cross_entropy(
+                    shift_logits.view(-1, shift_logits.size(-1)),
+                    shift_labels.view(-1),
+                    ignore_index=IGNORE_INDEX
+                )
+
+        elif isinstance(self.custom_loss_fn, HybridAntiRepetitionLoss):
+            # Hybrid needs both input_ids and hidden_states
+            input_ids = inputs.get("input_ids")
+            shift_input_ids = input_ids[..., :-1].contiguous() if input_ids is not None else None
+
+            hidden_states = None
+            if hasattr(outputs, 'hidden_states') and outputs.hidden_states is not None:
+                hidden_states = outputs.hidden_states[-1][..., :-1, :].contiguous()
+
+            loss = self.custom_loss_fn(
+                shift_logits,
+                shift_labels,
+                input_ids=shift_input_ids,
+                hidden_states=hidden_states
+            )
+
+        else:
+            # Default: EntropyRegularizedLoss or other custom losses
+            loss = self.custom_loss_fn(shift_logits, shift_labels)
+
+        return (loss, outputs) if return_outputs else loss
 
     def create_optimizer(self):
         """

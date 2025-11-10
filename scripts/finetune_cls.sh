@@ -7,6 +7,7 @@ MODEL_NAME="Qwen/Qwen2.5-VL-3B-Instruct"
 #  loss_type should be one of "cross_entropy", "focal_loss", "class_balanced_cross_entropy", or "class_balanced_focal_loss".
 
 export PYTHONPATH=src:$PYTHONPATH
+export TRITON_CACHE_DIR=/scratch3/len091/.triton/autotune
 
 deepspeed src/train/train_cls.py \
     --deepspeed scripts/zero3.json \

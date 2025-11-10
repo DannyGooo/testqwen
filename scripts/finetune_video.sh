@@ -8,6 +8,7 @@
 MODEL_NAME="Qwen/Qwen3-VL-4B-Instruct"
 
 export PYTHONPATH=src:$PYTHONPATH
+export TRITON_CACHE_DIR=/scratch3/len091/.triton/autotune
 
 GLOBAL_BATCH_SIZE=128
 BATCH_PER_DEVICE=4

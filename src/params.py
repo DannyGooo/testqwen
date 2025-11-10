@@ -151,6 +151,80 @@ class TrainingArguments(HFTrainingArguments):
     num_lora_modules: int = -1
     use_liger: bool = True
 
+    # Anti-Repetition Loss Parameters
+    loss_type: str = field(
+        default="cross_entropy",
+        metadata={"help": "Loss function type: cross_entropy, unlikelihood, contrastive, entropy_regularized, hybrid_anti_repetition"}
+    )
+
+    # Unlikelihood Training Parameters
+    unlikelihood_alpha: float = field(
+        default=1.0,
+        metadata={"help": "Weight for unlikelihood loss term (0.5-2.0, default: 1.0)"}
+    )
+    unlikelihood_ngram: int = field(
+        default=4,
+        metadata={"help": "N-gram size for sequence-level unlikelihood (2-6, default: 4)"}
+    )
+    unlikelihood_history_window: int = field(
+        default=20,
+        metadata={"help": "How many tokens to look back for token-level unlikelihood (10-50, default: 20)"}
+    )
+    use_sequence_unlikelihood: bool = field(
+        default=True,
+        metadata={"help": "Whether to use sequence-level unlikelihood in addition to token-level"}
+    )
+    sequence_ngram_alpha: float = field(
+        default=0.5,
+        metadata={"help": "Weight for sequence-level vs token-level unlikelihood (default: 0.5)"}
+    )
+    unlikelihood_token_weight: float = field(
+        default=1.0,
+        metadata={"help": "Weight for token-level unlikelihood component (default: 1.0)"}
+    )
+
+    # Contrastive Loss Parameters
+    contrastive_alpha: float = field(
+        default=0.5,
+        metadata={"help": "Weight for contrastive loss term (0.1-1.0, default: 0.5)"}
+    )
+    contrastive_margin: float = field(
+        default=0.5,
+        metadata={"help": "Similarity threshold for contrastive loss (default: 0.5)"}
+    )
+    contrastive_temperature: float = field(
+        default=0.05,
+        metadata={"help": "Temperature for contrastive loss similarity (default: 0.05)"}
+    )
+    contrastive_window: int = field(
+        default=10,
+        metadata={"help": "Look-ahead window size for contrastive loss (default: 10)"}
+    )
+
+    # Entropy Regularization Parameters
+    entropy_weight: float = field(
+        default=0.02,
+        metadata={"help": "Weight for entropy regularization (0.01-0.1, default: 0.02)"}
+    )
+    min_entropy_threshold: Optional[float] = field(
+        default=None,
+        metadata={"help": "Minimum acceptable entropy threshold (optional)"}
+    )
+
+    # Hybrid Loss Parameters (combines all anti-repetition approaches)
+    hybrid_unlikelihood_weight: float = field(
+        default=1.0,
+        metadata={"help": "Weight for unlikelihood component in hybrid loss (default: 1.0)"}
+    )
+    hybrid_contrastive_weight: float = field(
+        default=0.3,
+        metadata={"help": "Weight for contrastive component in hybrid loss (default: 0.3)"}
+    )
+    hybrid_entropy_weight: float = field(
+        default=0.02,
+        metadata={"help": "Weight for entropy component in hybrid loss (default: 0.02)"}
+    )
+
 @dataclass
 class DPOArguments(DPOConfigTRL):
     cache_dir: Optional[str] = field(default=None)
