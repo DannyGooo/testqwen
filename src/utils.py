@@ -53,19 +53,21 @@ def load_pretrained_model(model_path, model_base, model_name, load_8bit=False, l
         lora_cfg_pretrained = AutoConfig.from_pretrained(model_path)
         if hasattr(lora_cfg_pretrained, 'quantization_config'):
             del lora_cfg_pretrained.quantization_config
-        processor = AutoProcessor.from_pretrained(model_base)
+        processor = AutoProcessor.from_pretrained(model_path)
         print('Loading Qwen2-VL from base model...')
+        # Load base model without config to avoid vocab size mismatch
         if "Qwen3" in model_base:
-            model = Qwen3VLForConditionalGeneration.from_pretrained(model_base, low_cpu_mem_usage=True, config=lora_cfg_pretrained, **kwargs)
+            model = Qwen3VLForConditionalGeneration.from_pretrained(model_base, low_cpu_mem_usage=True, **kwargs)
         elif "Qwen2.5" in model_base:
-            model = Qwen2_5_VLForConditionalGeneration.from_pretrained(model_base, low_cpu_mem_usage=True, config=lora_cfg_pretrained, **kwargs)
+            model = Qwen2_5_VLForConditionalGeneration.from_pretrained(model_base, low_cpu_mem_usage=True, **kwargs)
         else:
-            model = Qwen2VLForConditionalGeneration.from_pretrained(model_base, low_cpu_mem_usage=True, config=lora_cfg_pretrained, **kwargs)
-            
-        token_num, tokem_dim = model.lm_head.out_features, model.lm_head.in_features
-        if model.lm_head.weight.shape[0] != token_num:
-            model.lm_head.weight = torch.nn.Parameter(torch.empty(token_num, tokem_dim, device=model.device, dtype=model.dtype))
-            model.model.embed_tokens.weight = torch.nn.Parameter(torch.empty(token_num, tokem_dim, device=model.device, dtype=model.dtype))
+            model = Qwen2VLForConditionalGeneration.from_pretrained(model_base, low_cpu_mem_usage=True, **kwargs)
+
+        # Resize embeddings if vocab size differs between base and LoRA models
+        token_num, tokem_dim = lora_cfg_pretrained.vocab_size, model.get_input_embeddings().weight.shape[1]
+        if model.get_output_embeddings().weight.shape[0] != token_num:
+            print(f'Resizing embeddings from {model.get_output_embeddings().weight.shape[0]} to {token_num}...')
+            model.resize_token_embeddings(token_num)
 
         print('Loading additional Qwen2-VL weights...')
         non_lora_trainables = torch.load(os.path.join(model_path, 'non_lora_state_dict.bin'), map_location='cpu')
@@ -73,6 +75,32 @@ def load_pretrained_model(model_path, model_base, model_name, load_8bit=False, l
         if any(k.startswith('model.model.') for k in non_lora_trainables):
             non_lora_trainables = {(k[6:] if k.startswith('model.') else k): v for k, v in non_lora_trainables.items()}
         model.load_state_dict(non_lora_trainables, strict=False)
+
+        # Verify vocabulary sizes match
+        model_vocab_size = model.get_input_embeddings().weight.shape[0]
+        tokenizer_vocab_size = len(processor.tokenizer)
+        config_vocab_size = model.config.vocab_size
+
+        print(f'\n{"="*60}')
+        print(f'Vocabulary Size Verification:')
+        print(f'  Model embeddings:     {model_vocab_size}')
+        print(f'  Tokenizer vocab:      {tokenizer_vocab_size}')
+        print(f'  Config vocab_size:    {config_vocab_size}')
+
+        if model_vocab_size != tokenizer_vocab_size:
+            raise ValueError(
+                f"Embedding size mismatch! Model has {model_vocab_size} embeddings "
+                f"but tokenizer has {tokenizer_vocab_size} tokens. "
+                f"This will cause runtime errors."
+            )
+
+        if config_vocab_size != tokenizer_vocab_size:
+            print(f'  ⚠️  Warning: Config vocab_size ({config_vocab_size}) != tokenizer ({tokenizer_vocab_size})')
+            print(f'      Updating config.vocab_size to match tokenizer...')
+            model.config.vocab_size = tokenizer_vocab_size
+
+        print(f'  ✓ All vocabulary sizes validated!')
+        print(f'{"="*60}\n')
     
         print('Loading LoRA weights...')
         model = PeftModel.from_pretrained(model, model_path)
