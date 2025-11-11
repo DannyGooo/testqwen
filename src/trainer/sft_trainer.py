@@ -154,6 +154,10 @@ class QwenSFTTrainer(Trainer):
             non_lora_weights = get_peft_state_non_lora_maybe_zero_3(self.model.named_parameters(), require_grad_only=False)
             torch.save(non_lora_weights, os.path.join(output_dir, "non_lora_state_dict.bin"))
 
+            # Save processor/tokenizer with updated vocabulary (includes HTML tokens if added)
+            if hasattr(self, 'processing_class') and self.processing_class is not None:
+                self.processing_class.save_pretrained(output_dir)
+
             if self.args.save_strategy in [SaveStrategy.STEPS, SaveStrategy.EPOCH] and self.state.best_global_step:
                 best_checkpoint_folder = f"{PREFIX_CHECKPOINT_DIR}-{self.state.best_global_step}"
                 best_checkpoint_dir = os.path.join(run_dir, best_checkpoint_folder)

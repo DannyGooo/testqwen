@@ -61,6 +61,9 @@ def safe_save_model_for_hf_trainer(trainer: transformers.Trainer,
     if trainer.deepspeed:
         torch.cuda.synchronize()
         trainer.save_model(output_dir)
+        # Explicitly save processor/tokenizer to ensure it's saved with the checkpoint
+        if hasattr(trainer, 'processing_class') and trainer.processing_class is not None:
+            trainer.processing_class.save_pretrained(output_dir)
         return
 
     state_dict = trainer.model.state_dict()
@@ -72,3 +75,7 @@ def safe_save_model_for_hf_trainer(trainer: transformers.Trainer,
         del state_dict
         trainer._save(output_dir, state_dict=cpu_state_dict)  # noqa
         trainer.model.config.save_pretrained(output_dir)
+
+        # Save processor/tokenizer with updated vocabulary (includes HTML tokens if added)
+        if hasattr(trainer, 'processing_class') and trainer.processing_class is not None:
+            trainer.processing_class.save_pretrained(output_dir)
