@@ -205,89 +205,45 @@ def train():
         from peft import prepare_model_for_kbit_training
         model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=training_args.gradient_checkpointing, gradient_checkpointing_kwargs=training_args.gradient_checkpointing_kwargs)
 
-    # Load processor and add HTML tokens BEFORE LoRA setup
-    # This ensures LoRA sees the final vocabulary size
+    # Load processor and add minimal HTML structural tokens BEFORE LoRA setup
     processor = AutoProcessor.from_pretrained(model_args.model_id)
+    tokenizer = processor.tokenizer
 
-    # Add HTML5 tags as atomic tokens to prevent format loops
-    html5_tags = [
-        # Document structure
-        'html', 'head', 'body', 'title', 'meta', 'link', 'style', 'script', 'base',
-        # Sections
-        'header', 'nav', 'main', 'section', 'article', 'aside', 'footer', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
-        # Content grouping
-        'div', 'p', 'hr', 'pre', 'blockquote', 'ol', 'ul', 'li', 'dl', 'dt', 'dd', 'figure', 'figcaption',
-        # Text semantics
-        'a', 'em', 'strong', 'small', 'mark', 'del', 'ins', 'sub', 'sup', 's', 'cite', 'q', 'dfn', 'abbr',
-        'time', 'code', 'var', 'samp', 'kbd', 'data', 'b', 'i', 'u', 'span', 'br', 'wbr',
-        # Embedded content
-        'img', 'iframe', 'embed', 'object', 'param', 'video', 'audio', 'source', 'track', 'canvas', 'map', 'area', 'svg', 'picture',
-        # Forms
-        'form', 'label', 'input', 'button', 'select', 'datalist', 'optgroup', 'option', 'textarea', 'output', 'progress', 'meter', 'fieldset', 'legend',
-        # Tables
-        'table', 'caption', 'colgroup', 'col', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td',
-        # Interactive elements
-        'details', 'summary', 'dialog',
-        # Web components
-        'template', 'slot',
-        # Scripting
-        'noscript',
+    structural_tags = [
+        "html", "body", "head", "div", "span", "ul", "ol", "li",
+        "section", "header", "footer", "main", "nav",
     ]
+    structural_tokens = [tok for tag in structural_tags for tok in (f"<{tag}>", f"</{tag}>")]
 
-    # Deduplicate while preserving order
-    html5_tags = list(dict.fromkeys(html5_tags))
+    vocab = tokenizer.get_vocab()
+    missing_tokens = [tok for tok in structural_tokens if tok not in vocab]
 
-    # Define HTML5 void elements (no closing tags)
-    VOID_ELEMENTS = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img',
-                     'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'}
-
-    # Create tokens based on element type
-    html_tokens = []
-    for tag in html5_tags:
-        if tag in VOID_ELEMENTS:
-            # Void elements: only opening and compact self-closing
-            html_tokens.append(f'<{tag}>')
-            html_tokens.append(f'<{tag}/>')
-        else:
-            # Normal elements: opening and closing pairs
-            html_tokens.append(f'<{tag}>')
-            html_tokens.append(f'</{tag}>')
-
-    # Add HTML tokens as normal vocab tokens (not special tokens)
-    # This ensures they're always trainable and never silently masked
-    num_added = processor.tokenizer.add_tokens(html_tokens)
-
-    if num_added > 0:
-        old_vocab = len(processor.tokenizer) - num_added
-        model.resize_token_embeddings(len(processor.tokenizer))
-
-        print(f"\n{'='*60}")
-        print(f"Added {num_added} HTML tokens as normal vocab")
-        print(f"New vocab size: {len(processor.tokenizer)}")
-        print(f"{'='*60}\n")
+    num_added = tokenizer.add_tokens(missing_tokens) if missing_tokens else 0
+    if num_added:
+        rank0_print(f"HTML structural tokens missing in vocab: {missing_tokens}")
+        old_vocab = len(tokenizer) - num_added
+        model.resize_token_embeddings(len(tokenizer))
+        rank0_print(f"Added {num_added} HTML structural tokens as normal tokens. New vocab size: {len(tokenizer)}")
 
         emb = model.get_input_embeddings()
         lmh = model.get_output_embeddings()
 
-        # Gradient mask: only train new token embeddings
+        # Only update embeddings for the freshly added tokens
         def mask_old_rows(grad):
-            """Zero out gradients for pretrained token embeddings."""
-            grad[:old_vocab].zero_()  # Only train rows [old_vocab:]
+            grad[:old_vocab].zero_()
             return grad
 
-        # Enable training with gradient masking for input embeddings
         if emb is not None and hasattr(emb, "weight"):
             emb.weight.requires_grad_(True)
             emb.weight.register_hook(mask_old_rows)
-            print(f"✓ Input embeddings: training {num_added} new rows (IDs {old_vocab}-{len(processor.tokenizer)-1})")
+            rank0_print(f"Input embeddings: training IDs {old_vocab}-{len(tokenizer)-1}")
 
-        # Enable training with gradient masking for output embeddings (lm_head)
         if lmh is not None and hasattr(lmh, "weight") and not torch.equal(emb.weight, lmh.weight):
             lmh.weight.requires_grad_(True)
             lmh.weight.register_hook(mask_old_rows)
-            print(f"✓ Output embeddings: training {num_added} new rows (IDs {old_vocab}-{len(processor.tokenizer)-1})")
-        elif lmh is not None and hasattr(lmh, "weight"):
-            print(f"✓ Output embeddings tied to input embeddings (shared weights)")
+            rank0_print(f"Output embeddings: training IDs {old_vocab}-{len(tokenizer)-1}")
+    else:
+        rank0_print("All structural HTML tokens already covered by the base tokenizer.")
 
     if training_args.lora_enable:
         lora_namespan_exclude = training_args.lora_namespan_exclude

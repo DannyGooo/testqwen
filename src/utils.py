@@ -99,6 +99,12 @@ def load_pretrained_model(model_path, model_base, model_name, load_8bit=False, l
             print(f'      Updating config.vocab_size to match tokenizer...')
             model.config.vocab_size = tokenizer_vocab_size
 
+            # Also update text_config.vocab_size if it exists (for Qwen2.5-VL and Qwen3-VL)
+            if hasattr(model.config, 'text_config') and hasattr(model.config.text_config, 'vocab_size'):
+                if model.config.text_config.vocab_size != tokenizer_vocab_size:
+                    print(f'      Also updating text_config.vocab_size: {model.config.text_config.vocab_size} -> {tokenizer_vocab_size}')
+                    model.config.text_config.vocab_size = tokenizer_vocab_size
+
         print(f'  ✓ All vocabulary sizes validated!')
         print(f'{"="*60}\n')
     

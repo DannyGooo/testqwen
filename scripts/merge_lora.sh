@@ -6,8 +6,8 @@ MODEL_NAME="Qwen/Qwen2.5-VL-3B-Instruct"
 export PYTHONPATH=src:$PYTHONPATH
 
 python src/merge_lora_weights.py \
-    --model-path output/whitelist/checkpoint-1000 \
+    --model-path output/whitelist_LLMHeader/checkpoint-100 \
     --model-base $MODEL_NAME  \
-    --save-model-path output/whitelist/checkpoint-1000/merge_test \
+    --save-model-path output/whitelist_LLMHeader/checkpoint-100/merge_test \
     --safe-serialization
 

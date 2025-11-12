@@ -21,6 +21,26 @@ def load_model(model_path, device="cuda"):
     processor = AutoProcessor.from_pretrained(model_path)
     print(f"✓ Processor loaded (vocab size: {len(processor.tokenizer)})")
 
+    # Verify HTML tokens are present in the vocabulary
+    print("\n=== HTML Token Verification ===")
+    html_test_tokens = ['<html>', '</html>', '<div>', '</div>', '<p>', '</p>',
+                        '<body>', '</body>', '<head>', '</head>', '<span>', '</span>']
+    html_tokens_found = 0
+    for token in html_test_tokens:
+        token_id = processor.tokenizer.convert_tokens_to_ids(token)
+        is_special = token_id in processor.tokenizer.all_special_ids
+        # Token is in vocab if it's not the unknown token ID
+        in_vocab = token_id != processor.tokenizer.unk_token_id
+        if in_vocab:
+            html_tokens_found += 1
+        status = "✓" if in_vocab else "✗"
+        print(f"  {status} '{token}': ID={token_id}, In Vocab={in_vocab}, Is Special={is_special}")
+
+    print(f"\nHTML tokens found: {html_tokens_found}/{len(html_test_tokens)}")
+    print(f"Total vocab size: {len(processor.tokenizer)}")
+    print(f"Number of special tokens: {len(processor.tokenizer.all_special_ids)}")
+    print("="*40 + "\n")
+
     model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
         model_path,
         torch_dtype=torch.bfloat16,
@@ -85,7 +105,7 @@ def test_text_only_html_generation(processor, model, device="cuda"):
 
     output_text = processor.batch_decode(
         generated_ids_trimmed,
-        skip_special_tokens=True,
+        skip_special_tokens=False,  # Changed to False to allow HTML tokens
         clean_up_tokenization_spaces=False
     )[0]
 
@@ -178,7 +198,7 @@ def test_image_to_html_generation(processor, model, image_path=None, device="cud
 
     output_text = processor.batch_decode(
         generated_ids_trimmed,
-        skip_special_tokens=True,
+        skip_special_tokens=False,  # Changed to False to allow HTML tokens
         clean_up_tokenization_spaces=False
     )[0]
 
