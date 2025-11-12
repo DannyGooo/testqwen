@@ -225,6 +225,11 @@ def train():
         model.resize_token_embeddings(len(tokenizer))
         rank0_print(f"Added {num_added} HTML structural tokens as normal tokens. New vocab size: {len(tokenizer)}")
 
+        # Keep config metadata in sync so downstream merges don't downsize unexpectedly
+        model.config.vocab_size = len(tokenizer)
+        if hasattr(model.config, "text_config") and hasattr(model.config.text_config, "vocab_size"):
+            model.config.text_config.vocab_size = len(tokenizer)
+
         emb = model.get_input_embeddings()
         lmh = model.get_output_embeddings()
 
