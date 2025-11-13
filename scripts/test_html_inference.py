@@ -155,6 +155,15 @@ def test_text_only_html_generation(processor, model, device="cuda"):
     print(output_text)
     print("-"*80)
 
+    # Save output to HTML file
+    output_file = "text_only.html"
+    try:
+        with open(output_file, 'w', encoding='utf-8') as f:
+            f.write(output_text)
+        print(f"\n✓ Output saved to: {output_file}")
+    except Exception as e:
+        print(f"\n✗ Failed to save output to {output_file}: {e}")
+
     # Check if HTML tags are present
     html_tag_found = any(tag in output_text for tag in ['<div>', '<html>', '<p>', '<body>', '<head>'])
 
@@ -255,6 +264,15 @@ def test_image_to_html_generation(processor, model, image_path=None, device="cud
     print(output_text)
     print("-"*80)
 
+    # Save output to HTML file
+    output_file = "image_to_html.html"
+    try:
+        with open(output_file, 'w', encoding='utf-8') as f:
+            f.write(output_text)
+        print(f"\n✓ Output saved to: {output_file}")
+    except Exception as e:
+        print(f"\n✗ Failed to save output to {output_file}: {e}")
+
     # Check if HTML tags are present
     html_tag_found = any(tag in output_text for tag in ['<div>', '<html>', '<p>', '<body>', '<head>', '<button>', '<a>'])
 
@@ -311,7 +329,7 @@ def main():
     # model_path = "output/whitelist2/checkpoint-300/merge_test"
     # model_path = "output/whitelist/checkpoint-300/merge_test"
     # model_path = "output/whitelist_LLMHeader-embed/checkpoint-300"
-    model_path="/home/len091/scratch/vision2code/trainingScript/qwen3vl-flash-attn/output/whitelist4/checkpoint-1200/merge_test"
+    model_path="/home/len091/scratch/vision2code/trainingScript/qwen3vl-flash-attn/output/whitelist4/checkpoint-3300/merge_test"
     image_path = "/home/len091/scratch/vision2code/inference/gui2codeInference/inference/benchmark/cc_hard_extracted/row_000/screenshot.png"
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
