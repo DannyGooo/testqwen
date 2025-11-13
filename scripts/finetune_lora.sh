@@ -14,8 +14,21 @@ BATCH_PER_DEVICE=4
 NUM_DEVICES=8
 GRAD_ACCUM_STEPS=$((GLOBAL_BATCH_SIZE / (BATCH_PER_DEVICE * NUM_DEVICES)))
 
-# If you want to tune the `embed_token` with LoRA, You need to tune `lm_head` together
-
+# LoRA Configuration Notes:
+# -------------------------
+# lora_namespan_exclude: Controls which layers are excluded from LoRA adapters
+#
+# When to EXCLUDE embed_tokens/lm_head (use the setting below):
+#   - Standard LoRA training WITHOUT adding new tokens to vocabulary
+#   - Keeps embedding layers frozen or trains them without LoRA
+#   - This is the default configuration in this template
+#
+# When to INCLUDE embed_tokens/lm_head (remove or comment out lora_namespan_exclude):
+#   - If you want to use LoRA adapters on embedding layers
+#   - Note: If train_sft.py adds new tokens (HTML tokens, etc.), embed_tokens/lm_head
+#     will be AUTOMATICALLY excluded even if not specified here (prevents conflicts
+#     with gradient masking used for new token training)
+#
 # If you want to set the min pixels and max pixels for Qwen3-VL, You should set as (N * 32 * 32)
 
 deepspeed src/train/train_sft.py \

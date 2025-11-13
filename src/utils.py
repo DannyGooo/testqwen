@@ -53,7 +53,23 @@ def load_pretrained_model(model_path, model_base, model_name, load_8bit=False, l
         lora_cfg_pretrained = AutoConfig.from_pretrained(model_path)
         if hasattr(lora_cfg_pretrained, 'quantization_config'):
             del lora_cfg_pretrained.quantization_config
-        processor = AutoProcessor.from_pretrained(model_path)
+
+        # CRITICAL: Load processor from LoRA checkpoint (must have extended vocab if tokens were added)
+        # DO NOT fall back to base model processor as it will cause vocabulary mismatch errors
+        import os
+        processor_path = model_path
+        # Check if processor files exist in the LoRA checkpoint
+        if not os.path.exists(os.path.join(model_path, 'tokenizer_config.json')):
+            raise FileNotFoundError(
+                f"CRITICAL ERROR: No tokenizer found in LoRA checkpoint at {model_path}\n"
+                f"The checkpoint must contain tokenizer files (tokenizer_config.json, tokenizer.json, etc.)\n"
+                f"If new tokens were added during training, falling back to base model tokenizer will cause:\n"
+                f"  - Vocabulary size mismatch between tokenizer and model embeddings\n"
+                f"  - Runtime errors during inference\n"
+                f"Solution: Ensure training script saves processor in checkpoints (should be automatic)"
+            )
+
+        processor = AutoProcessor.from_pretrained(processor_path)
         print('Loading Qwen2-VL from base model...')
         # Load base model without config to avoid vocab size mismatch
         if "Qwen3" in model_base:
@@ -80,18 +96,44 @@ def load_pretrained_model(model_path, model_base, model_name, load_8bit=False, l
         model_vocab_size = model.get_input_embeddings().weight.shape[0]
         tokenizer_vocab_size = len(processor.tokenizer)
         config_vocab_size = model.config.vocab_size
+        lora_config_vocab_size = lora_cfg_pretrained.vocab_size
 
         print(f'\n{"="*60}')
         print(f'Vocabulary Size Verification:')
         print(f'  Model embeddings:     {model_vocab_size}')
         print(f'  Tokenizer vocab:      {tokenizer_vocab_size}')
         print(f'  Config vocab_size:    {config_vocab_size}')
+        print(f'  LoRA config vocab:    {lora_config_vocab_size}')
+
+        # Critical check: tokenizer must match the target vocab size
+        if tokenizer_vocab_size != lora_config_vocab_size:
+            tokens_diff = abs(lora_config_vocab_size - tokenizer_vocab_size)
+            error_msg = (
+                f"\nCRITICAL ERROR: Vocabulary size mismatch!\n"
+                f"  Tokenizer vocab size: {tokenizer_vocab_size}\n"
+                f"  LoRA config vocab:    {lora_config_vocab_size}\n"
+                f"  Difference:           {tokens_diff} tokens\n\n"
+                f"This indicates the extended tokenizer was NOT saved with the checkpoint!\n"
+            )
+            if lora_config_vocab_size > tokenizer_vocab_size:
+                error_msg += (
+                    f"The model was trained with {tokens_diff} additional tokens (likely HTML structural tokens),\n"
+                    f"but the checkpoint is using the base model tokenizer without these tokens.\n"
+                )
+            error_msg += (
+                f"\nThis will cause:\n"
+                f"  - Runtime errors during inference (token ID out of bounds)\n"
+                f"  - Model unable to generate new tokens\n"
+                f"  - Incorrect token embeddings\n\n"
+                f"Solution: Use a checkpoint that includes the extended tokenizer, or re-run training."
+            )
+            raise ValueError(error_msg)
 
         if model_vocab_size != tokenizer_vocab_size:
             raise ValueError(
                 f"Embedding size mismatch! Model has {model_vocab_size} embeddings "
                 f"but tokenizer has {tokenizer_vocab_size} tokens. "
-                f"This will cause runtime errors."
+                f"This will cause runtime errors during inference."
             )
 
         if config_vocab_size != tokenizer_vocab_size:

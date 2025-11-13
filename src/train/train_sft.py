@@ -1,12 +1,46 @@
+"""
+Qwen Vision-Language Model SFT Training Script
+
+This script implements supervised fine-tuning (SFT) for Qwen vision-language models with LoRA.
+
+Token Addition Strategy:
+-----------------------
+When new tokens (e.g., HTML structural tokens) are added to the vocabulary:
+
+1. Tokens are added BEFORE LoRA setup to ensure LoRA sees the final vocabulary size
+2. Model embeddings are resized via model.resize_token_embeddings(len(tokenizer))
+3. Gradient masking is applied to train ONLY the new token embeddings directly in base weights
+   - Hooks zero out gradients for existing vocabulary tokens (lines 247-260)
+   - Only new tokens (from old_vocab to len(tokenizer)-1) receive gradient updates
+
+4. embed_tokens and lm_head are AUTOMATICALLY EXCLUDED from LoRA target modules
+   - This prevents creating conflicting LoRA adapters on layers trained via gradient masking
+   - LoRA still adapts all other attention/MLP layers as normal
+   - The exclusion happens automatically when tokens_were_added=True (lines 271-277)
+
+5. Extended tokenizer is saved with every checkpoint to preserve vocabulary
+   - Critical for model merging: merge script requires matching vocab sizes
+   - Validation ensures tokenizer files exist in checkpoints (sft_trainer.py:245-251)
+
+Why not use LoRA for new tokens?
+- Direct weight training via gradient masking is simpler and more stable
+- Avoids the complexity of merging LoRA adapters on embedding layers
+- New token embeddings benefit from full-precision training without adapter overhead
+
+For standard LoRA training WITHOUT token addition:
+- Set lora_namespan_exclude explicitly if you want to control which layers get LoRA
+- Default behavior includes embed_tokens/lm_head in LoRA target modules
+"""
+
 import os
 import torch
 from peft import LoraConfig, get_peft_model
 import ast
 from transformers import (
     AutoProcessor,
-    BitsAndBytesConfig, 
-    Qwen2VLForConditionalGeneration, 
-    HfArgumentParser, 
+    BitsAndBytesConfig,
+    Qwen2VLForConditionalGeneration,
+    HfArgumentParser,
     Qwen2_5_VLForConditionalGeneration,
     Qwen3VLForConditionalGeneration,
     Qwen3VLMoeForConditionalGeneration
@@ -19,7 +53,7 @@ import pathlib
 from liger_kernel.transformers import apply_liger_kernel_to_qwen2_vl, apply_liger_kernel_to_qwen2_5_vl
 from monkey_patch_forward import (
     replace_qwen3_with_mixed_modality_forward,
-    replace_qwen2_5_with_mixed_modality_forward, 
+    replace_qwen2_5_with_mixed_modality_forward,
     replace_qwen_2_with_mixed_modality_forward
 )
 from monkey_patch_vision import replace_qwen2_5_vision
@@ -219,16 +253,28 @@ def train():
     missing_tokens = [tok for tok in structural_tokens if tok not in vocab]
 
     num_added = tokenizer.add_tokens(missing_tokens) if missing_tokens else 0
+    tokens_were_added = num_added > 0
     if num_added:
-        rank0_print(f"HTML structural tokens missing in vocab: {missing_tokens}")
+        rank0_print(f"HTML structural tokens missing in vocab: {missing_tokens[:5]}..." if len(missing_tokens) > 5 else f"HTML structural tokens missing in vocab: {missing_tokens}")
         old_vocab = len(tokenizer) - num_added
         model.resize_token_embeddings(len(tokenizer))
         rank0_print(f"Added {num_added} HTML structural tokens as normal tokens. New vocab size: {len(tokenizer)}")
+
+        # Verify tokens were actually added
+        for token in missing_tokens[:3]:  # Check first 3 tokens
+            if token in tokenizer.get_vocab():
+                rank0_print(f"  ✓ Token '{token}' successfully added to tokenizer")
+            else:
+                rank0_print(f"  ✗ ERROR: Token '{token}' was not added to tokenizer!")
 
         # Keep config metadata in sync so downstream merges don't downsize unexpectedly
         model.config.vocab_size = len(tokenizer)
         if hasattr(model.config, "text_config") and hasattr(model.config.text_config, "vocab_size"):
             model.config.text_config.vocab_size = len(tokenizer)
+
+        rank0_print(f"Model config updated: vocab_size = {model.config.vocab_size}")
+        rank0_print(f"Tokenizer vocab size: {len(tokenizer)}")
+        rank0_print(f"Embedding size: {model.get_input_embeddings().weight.shape[0]}")
 
         emb = model.get_input_embeddings()
         lmh = model.get_output_embeddings()
@@ -252,6 +298,18 @@ def train():
 
     if training_args.lora_enable:
         lora_namespan_exclude = training_args.lora_namespan_exclude
+
+        # IMPORTANT: When new tokens are added, we train them directly in base weights via gradient masking
+        # (see lines 247-260). Therefore, we must EXCLUDE embed_tokens and lm_head from LoRA to avoid
+        # creating conflicting adapter weights for the same layers. LoRA will still adapt other layers.
+        if tokens_were_added:
+            if 'lm_head' not in lora_namespan_exclude:
+                lora_namespan_exclude.append('lm_head')
+                rank0_print("Excluding 'lm_head' from LoRA (training new tokens via gradient masking)")
+            if 'embed_tokens' not in lora_namespan_exclude:
+                lora_namespan_exclude.append('embed_tokens')
+                rank0_print("Excluding 'embed_tokens' from LoRA (training new tokens via gradient masking)")
+
         peft_config = LoraConfig(
             r=training_args.lora_rank,
             lora_alpha=training_args.lora_alpha,
@@ -294,7 +352,7 @@ def train():
             if 'norm' in name:
                 module = module.to(torch.float32)
             
-            if 'lm_head' in name or 'embed_token' in name:
+            if 'lm_head' in name or 'embed_tokens' in name:
                 if hasattr(module, 'weight'):
                     if training_args.bf16 and module.weight.dtype == torch.float32:
                         module = module.to(torch.bfloat16)
@@ -329,9 +387,25 @@ def train():
         )
 
         if local_rank == 0 or local_rank == -1:
+            # Save model configuration with correct vocab size
             model.config.save_pretrained(training_args.output_dir)
             model.save_pretrained(training_args.output_dir, state_dict=state_dict)
+
+            # CRITICAL: Save the processor with extended tokenizer
+            # This ensures the extended vocabulary is preserved for merging
             processor.save_pretrained(training_args.output_dir)
+
+            # Verify the tokenizer was saved correctly
+            saved_tokenizer = processor.tokenizer
+            expected_vocab_size = model.config.vocab_size
+            actual_vocab_size = len(saved_tokenizer)
+
+            if actual_vocab_size != expected_vocab_size:
+                print(f"WARNING: Tokenizer vocab size ({actual_vocab_size}) != model config vocab size ({expected_vocab_size})")
+                print("This may cause issues during model merging!")
+            else:
+                print(f"✓ Tokenizer saved successfully with vocab size: {actual_vocab_size}")
+
             torch.save(non_lora_state_dict, os.path.join(training_args.output_dir, "non_lora_state_dict.bin"))
     else:
         safe_save_model_for_hf_trainer(trainer, output_dir=training_args.output_dir)

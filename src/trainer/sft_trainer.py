@@ -61,16 +61,40 @@ class QwenSFTTrainer(Trainer):
                 lr_mapper["merger"] = self.args.merger_lr
                 merger_parameters = [name for name, _ in opt_model.named_parameters() if "merger" in name]
 
+            embedding_parameter_names = {
+                name
+                for name, _ in opt_model.named_parameters()
+                if name.endswith("embed_tokens.weight") or name.endswith("lm_head.weight")
+            }
+
             if len(lr_mapper) > 0:
                 special_lr_parameters = merger_parameters + visual_parameters
 
                 optimizer_grouped_parameters = [
                     {
-                        "params": [p for n, p in opt_model.named_parameters() if (n in decay_parameters and n not in special_lr_parameters and p.requires_grad)],
+                        "params": [
+                            p
+                            for n, p in opt_model.named_parameters()
+                            if (
+                                n in decay_parameters
+                                and n not in special_lr_parameters
+                                and n not in embedding_parameter_names
+                                and p.requires_grad
+                            )
+                        ],
                         "weight_decay": self.args.weight_decay,
                     },
                     {
-                        "params": [p for n, p in opt_model.named_parameters() if (n not in decay_parameters and n not in special_lr_parameters and p.requires_grad)],
+                        "params": [
+                            p
+                            for n, p in opt_model.named_parameters()
+                            if (
+                                n not in decay_parameters
+                                and n not in special_lr_parameters
+                                and n not in embedding_parameter_names
+                                and p.requires_grad
+                            )
+                        ],
                         "weight_decay": 0.0,
                     },
                 ]
@@ -79,12 +103,28 @@ class QwenSFTTrainer(Trainer):
                     optimizer_grouped_parameters.extend(
                         [
                             {
-                                "params": [p for n, p in opt_model.named_parameters() if (n in decay_parameters and n in visual_parameters and p.requires_grad)],
+                                "params": [
+                                    p
+                                    for n, p in opt_model.named_parameters()
+                                    if (
+                                        n in decay_parameters
+                                        and n in visual_parameters
+                                        and p.requires_grad
+                                    )
+                                ],
                                 "weight_decay": self.args.weight_decay,
                                 "lr": self.args.vision_lr,
                             },
                             {
-                                "params": [p for n, p in opt_model.named_parameters() if (n not in decay_parameters and n in visual_parameters and p.requires_grad)],
+                                "params": [
+                                    p
+                                    for n, p in opt_model.named_parameters()
+                                    if (
+                                        n not in decay_parameters
+                                        and n in visual_parameters
+                                        and p.requires_grad
+                                    )
+                                ],
                                 "weight_decay": 0.0,
                                 "lr": self.args.vision_lr,
                             },
@@ -95,12 +135,28 @@ class QwenSFTTrainer(Trainer):
                     optimizer_grouped_parameters.extend(
                         [
                             {
-                                "params": [p for n, p in opt_model.named_parameters() if (n in decay_parameters and n in merger_parameters and p.requires_grad)],
+                                "params": [
+                                    p
+                                    for n, p in opt_model.named_parameters()
+                                    if (
+                                        n in decay_parameters
+                                        and n in merger_parameters
+                                        and p.requires_grad
+                                    )
+                                ],
                                 "weight_decay": self.args.weight_decay,
                                 "lr": self.args.merger_lr,
                             },
                             {
-                                "params": [p for n, p in opt_model.named_parameters() if (n not in decay_parameters and n in merger_parameters and p.requires_grad)],
+                                "params": [
+                                    p
+                                    for n, p in opt_model.named_parameters()
+                                    if (
+                                        n not in decay_parameters
+                                        and n in merger_parameters
+                                        and p.requires_grad
+                                    )
+                                ],
                                 "weight_decay": 0.0,
                                 "lr": self.args.merger_lr,
                             },
@@ -109,14 +165,42 @@ class QwenSFTTrainer(Trainer):
             else:
                 optimizer_grouped_parameters = [
                     {
-                        "params": [p for n, p in opt_model.named_parameters() if (n in decay_parameters and p.requires_grad)],
+                        "params": [
+                            p
+                            for n, p in opt_model.named_parameters()
+                            if (
+                                n in decay_parameters
+                                and n not in embedding_parameter_names
+                                and p.requires_grad
+                            )
+                        ],
                         "weight_decay": self.args.weight_decay,
                     },
                     {
-                        "params": [p for n, p in opt_model.named_parameters() if (n not in decay_parameters and p.requires_grad)],
+                        "params": [
+                            p
+                            for n, p in opt_model.named_parameters()
+                            if (
+                                n not in decay_parameters
+                                and n not in embedding_parameter_names
+                                and p.requires_grad
+                            )
+                        ],
                         "weight_decay": 0.0,
                     },
                 ]
+
+            if embedding_parameter_names:
+                optimizer_grouped_parameters.append(
+                    {
+                        "params": [
+                            p
+                            for n, p in opt_model.named_parameters()
+                            if (n in embedding_parameter_names and p.requires_grad)
+                        ],
+                        "weight_decay": 0.0,
+                    }
+                )
             optimizer_cls, optimizer_kwargs = Trainer.get_optimizer_cls_and_kwargs(self.args)
 
             self.optimizer = optimizer_cls(optimizer_grouped_parameters, **optimizer_kwargs)
@@ -157,6 +241,14 @@ class QwenSFTTrainer(Trainer):
             # Save processor/tokenizer with updated vocabulary (includes HTML tokens if added)
             if hasattr(self, 'processing_class') and self.processing_class is not None:
                 self.processing_class.save_pretrained(output_dir)
+
+                # Validate that tokenizer files were saved successfully
+                tokenizer_config_path = os.path.join(output_dir, 'tokenizer_config.json')
+                if not os.path.exists(tokenizer_config_path):
+                    raise RuntimeError(
+                        f"CRITICAL: Tokenizer not saved in checkpoint at {output_dir}. "
+                        f"This will cause vocabulary mismatch errors during model merging!"
+                    )
 
             if self.args.save_strategy in [SaveStrategy.STEPS, SaveStrategy.EPOCH] and self.state.best_global_step:
                 best_checkpoint_folder = f"{PREFIX_CHECKPOINT_DIR}-{self.state.best_global_step}"

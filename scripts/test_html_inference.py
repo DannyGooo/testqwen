@@ -14,6 +14,64 @@ from PIL import Image
 import requests
 from io import BytesIO
 
+STRUCTURAL_HTML_TAGS = [
+    "html",
+    "body",
+    "head",
+    "div",
+    "span",
+    "ul",
+    "ol",
+    "li",
+    "section",
+    "header",
+    "footer",
+    "main",
+    "nav",
+]
+STRUCTURAL_HTML_TOKENS = [
+    token for tag in STRUCTURAL_HTML_TAGS for token in (f"<{tag}>", f"</{tag}>")
+]
+OPTIONAL_HTML_TOKENS = ["<p>", "</p>"]
+
+
+def inspect_html_tokens(tokenizer):
+    """Print a detailed report of structural HTML token coverage."""
+    vocab = tokenizer.get_vocab()
+
+    def describe_token(token):
+        token_id = vocab.get(token)
+        in_vocab = token_id is not None
+        is_special = in_vocab and token_id in tokenizer.all_special_ids
+        status = "✓" if in_vocab else "✗"
+        print(
+            f"  {status} '{token}': ID={token_id}, In Vocab={in_vocab}, Is Special={is_special}"
+        )
+        return token_id if in_vocab else None, int(in_vocab)
+
+    print("\n=== HTML Token Verification ===")
+    structural_ids = {}
+    structural_hits = 0
+    for token in STRUCTURAL_HTML_TOKENS:
+        token_id, hit = describe_token(token)
+        structural_ids[token] = token_id
+        structural_hits += hit
+
+    print(
+        f"\nStructural HTML tokens found: {structural_hits}/{len(STRUCTURAL_HTML_TOKENS)}"
+    )
+
+    # if OPTIONAL_HTML_TOKENS:
+    #     print("\nOptional HTML tokens:")
+    #     for token in OPTIONAL_HTML_TOKENS:
+    #         describe_token(token)
+
+    print(f"\nTotal vocab size: {len(tokenizer)}")
+    print(f"Number of special tokens: {len(tokenizer.all_special_ids)}")
+    print("=" * 40 + "\n")
+
+    return structural_ids
+
 def load_model(model_path, device="cuda"):
     """Load the merged model and processor."""
     print(f"Loading model from: {model_path}")
@@ -21,25 +79,7 @@ def load_model(model_path, device="cuda"):
     processor = AutoProcessor.from_pretrained(model_path)
     print(f"✓ Processor loaded (vocab size: {len(processor.tokenizer)})")
 
-    # Verify HTML tokens are present in the vocabulary
-    print("\n=== HTML Token Verification ===")
-    html_test_tokens = ['<html>', '</html>', '<div>', '</div>', '<p>', '</p>',
-                        '<body>', '</body>', '<head>', '</head>', '<span>', '</span>']
-    html_tokens_found = 0
-    for token in html_test_tokens:
-        token_id = processor.tokenizer.convert_tokens_to_ids(token)
-        is_special = token_id in processor.tokenizer.all_special_ids
-        # Token is in vocab if it's not the unknown token ID
-        in_vocab = token_id != processor.tokenizer.unk_token_id
-        if in_vocab:
-            html_tokens_found += 1
-        status = "✓" if in_vocab else "✗"
-        print(f"  {status} '{token}': ID={token_id}, In Vocab={in_vocab}, Is Special={is_special}")
-
-    print(f"\nHTML tokens found: {html_tokens_found}/{len(html_test_tokens)}")
-    print(f"Total vocab size: {len(processor.tokenizer)}")
-    print(f"Number of special tokens: {len(processor.tokenizer.all_special_ids)}")
-    print("="*40 + "\n")
+    structural_ids = inspect_html_tokens(processor.tokenizer)
 
     model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
         model_path,
@@ -48,7 +88,7 @@ def load_model(model_path, device="cuda"):
     )
     print(f"✓ Model loaded")
 
-    return processor, model
+    return processor, model, structural_ids
 
 
 def test_text_only_html_generation(processor, model, device="cuda"):
@@ -83,7 +123,7 @@ def test_text_only_html_generation(processor, model, device="cuda"):
     print(f"Input tokens: {inputs['input_ids'].shape}")
 
     # Check if HTML tokens are in the vocabulary
-    html_tokens = ['<div>', '</div>', '<p>', '</p>', '<html>', '</html>']
+    html_tokens = STRUCTURAL_HTML_TOKENS[:6]
     print(f"\nHTML Token IDs in vocabulary:")
     for token in html_tokens:
         token_ids = processor.tokenizer.encode(token, add_special_tokens=False)
@@ -155,7 +195,9 @@ def test_image_to_html_generation(processor, model, image_path=None, device="cud
         return None
 
     # Create prompt for screenshot-to-HTML conversion
-    prompt = "Convert this screenshot into HTML code. Generate the complete HTML structure that would recreate this page."
+    # prompt = "Convert this screenshot into HTML code. Generate the complete HTML structure that would recreate this page."
+    # prompt = "You are an expert web developer who specializes in HTML and CSS. Given a screenshot of a reference webpage, build a pixel-perfect single-page app using only HTML and CSS.\n\n- Make sure the app looks exactly like the screenshot.\n- Pay close attention to background color, text color, font size, font family, padding, margin, border, etc. Match the colors, layouts, and sizes exactly.\n- Use the exact text from the screenshot.\n- Do not add comments in the code such as \"<!-- Add other navigation links as needed -->\" and \"<!-- ... other news items ... -->\" in place of writing the full code. WRITE THE FULL CODE.\n- Repeat elements as needed to match the screenshot. For example, if there are 15 items, the code should have 15 items. DO NOT LEAVE comments like \"<!-- Repeat for each news item -->\" or bad things will happen.\n- For images, use placeholder images from https://placehold.co like https://placehold.co/300x200 so that the placeholder can replaced with the image later.\n\nDeliver only the file contents (HTML with embedded <style>).\nDo not include markdown \"```\" or \"```html\" at the start or end."
+    prompt = "<image>\nYou are an expert web developer who specializes in HTML and CSS. Given a screenshot of a reference webpage, build a pixel-perfect single-page app using only HTML and CSS.\n\n- Make sure the app looks exactly like the screenshot.\n- Pay close attention to background color, text color, font size, font family, padding, margin, border, etc. Match the colors, layouts, and sizes exactly.\n- Use the exact text from the screenshot.\n- Do not add comments in the code such as \"<!-- Add other navigation links as needed -->\" and \"<!-- ... other news items ... -->\" in place of writing the full code. WRITE THE FULL CODE.\n- Repeat elements as needed to match the screenshot. For example, if there are 15 items, the code should have 15 items. DO NOT LEAVE comments like \"<!-- Repeat for each news item -->\" or bad things will happen.\n- For images, use placeholder images from https://placehold.co like https://placehold.co/300x200 so that the placeholder can replaced with the image later.\n\nDeliver only the file contents (HTML with embedded <style>).\nDo not include markdown \"```\" or \"```html\" at the start or end."
 
     messages = [
         {
@@ -186,7 +228,7 @@ def test_image_to_html_generation(processor, model, image_path=None, device="cud
     with torch.no_grad():
         generated_ids = model.generate(
             **inputs,
-            max_new_tokens=1024,  # More tokens for HTML generation
+            max_new_tokens=8064,  # More tokens for HTML generation
             do_sample=False,  # Greedy decoding
             temperature=None,
             top_p=None,
@@ -196,9 +238,14 @@ def test_image_to_html_generation(processor, model, image_path=None, device="cud
         out_ids[len(in_ids):] for in_ids, out_ids in zip(inputs.input_ids, generated_ids)
     ]
 
+    # output_text = processor.batch_decode(
+    #     generated_ids_trimmed,
+    #     skip_special_tokens=False,  # Changed to False to allow HTML tokens
+    #     clean_up_tokenization_spaces=False
+    # )[0]
     output_text = processor.batch_decode(
         generated_ids_trimmed,
-        skip_special_tokens=False,  # Changed to False to allow HTML tokens
+        skip_special_tokens=True,  # Changed to False to allow HTML tokens
         clean_up_tokenization_spaces=False
     )[0]
 
@@ -223,34 +270,31 @@ def test_image_to_html_generation(processor, model, image_path=None, device="cud
     return html_tag_found
 
 
-def test_html_token_ids_directly(processor, model, device="cuda"):
+def test_html_token_ids_directly(processor, model, structural_token_ids, device="cuda"):
     """Test if model can decode HTML token IDs directly."""
     print("\n" + "="*80)
     print("TEST 3: Direct HTML Token ID Decoding")
     print("="*80)
 
-    # HTML token IDs from training
-    html_token_ids = [
-        151709,  # <div>
-        151710,  # </div>
-        151711,  # <p>
-        151712,  # </p>
-    ]
+    available_tokens = {token: idx for token, idx in structural_token_ids.items() if idx is not None}
+    if not available_tokens:
+        print("No structural HTML tokens found in tokenizer. Skipping direct ID test.")
+        return
 
     print(f"Testing decoding of HTML token IDs...")
-    for token_id in html_token_ids:
+    for token, token_id in available_tokens.items():
         decoded = processor.tokenizer.decode([token_id])
-        print(f"  Token ID {token_id} -> '{decoded}'")
+        print(f"  Token ID {token_id} ({token}) -> '{decoded}'")
 
     # Test if model's embedding for HTML token is trained (non-zero)
     print(f"\nChecking if HTML token embeddings are trained...")
     model_on_cpu = model.cpu() if device == "cuda" else model
 
-    html_token_id = 151709  # <div>
-    emb = model_on_cpu.get_input_embeddings().weight[html_token_id]
+    sample_token, sample_token_id = next(iter(available_tokens.items()))
+    emb = model_on_cpu.get_input_embeddings().weight[sample_token_id]
     norm = emb.norm().item()
 
-    print(f"  <div> token (ID {html_token_id}) embedding norm: {norm:.4f}")
+    print(f"  {sample_token} token (ID {sample_token_id}) embedding norm: {norm:.4f}")
 
     if norm < 0.01:
         print(f"  ✗ WARNING: Embedding norm is very small, might not be trained")
@@ -263,7 +307,11 @@ def test_html_token_ids_directly(processor, model, device="cuda"):
 
 def main():
     # Configuration
-    model_path = "/scratch3/len091/vision2code/trainingScript/qwen3vl-flash-attn/output/whitelist/checkpoint-300/merge_test"
+    # model_path = "output/whitelist2/checkpoint-1100/merge_test"
+    # model_path = "output/whitelist2/checkpoint-300/merge_test"
+    # model_path = "output/whitelist/checkpoint-300/merge_test"
+    # model_path = "output/whitelist_LLMHeader-embed/checkpoint-300"
+    model_path="/home/len091/scratch/vision2code/trainingScript/qwen3vl-flash-attn/output/whitelist4/checkpoint-1200/merge_test"
     image_path = "/home/len091/scratch/vision2code/inference/gui2codeInference/inference/benchmark/cc_hard_extracted/row_000/screenshot.png"
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
@@ -276,10 +324,10 @@ def main():
     print("="*80)
 
     # Load model
-    processor, model = load_model(model_path, device)
+    processor, model, structural_token_ids = load_model(model_path, device)
 
     # Run tests
-    test_html_token_ids_directly(processor, model, device)
+    test_html_token_ids_directly(processor, model, structural_token_ids, device)
     test1_result = test_text_only_html_generation(processor, model, device)
     test2_result = test_image_to_html_generation(processor, model, image_path, device)
 
