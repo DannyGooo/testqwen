@@ -215,7 +215,6 @@ def train():
                 model.to(torch.float16)
 
     processor = AutoProcessor.from_pretrained(model_args.model_id)
-    processor.image_processor.do_resize = False
 
     if training_args.bits in [4, 8]:
         from peft.tuners.lora import LoraLayer
@@ -235,7 +234,7 @@ def train():
                                               processor=processor,
                                               data_args=data_args)
 
-    reward_funcs = load_reward_funcs("src.train.reward_funcs")
+    reward_funcs = load_reward_funcs("src.train.reward_funcs_anti_loop")
 
     trainer = QwenGRPOTrainer(
         model=model,

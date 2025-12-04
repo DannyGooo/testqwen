@@ -1,4 +1,4 @@
-name: train
+name: qwen3vl-flash-attn 
 channels:
   - conda-forge
 dependencies:
@@ -76,7 +76,7 @@ dependencies:
       - annotated-types==0.7.0
       - attrs==25.3.0
       - av==14.3.0
-      - bitsandbytes==0.45.5
+      - bitsandbytes>=0.43
       - certifi==2025.4.26
       - charset-normalizer==3.4.1
       - click==8.1.8
@@ -158,9 +158,9 @@ dependencies:
       - tensorboardx==2.6.2.2
       - threadpoolctl==3.6.0
       - tokenizers==0.22.0
-      - torch==2.8.0
-      - torchaudio==2.8.0
-      - torchvision==0.23.0
+      - torch==2.6.0
+      - torchaudio==2.6.0
+      - torchvision==0.21.0
       - tqdm==4.67.1
       - transformers==4.57.0
       - triton==3.4.0

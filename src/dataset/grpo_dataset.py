@@ -55,8 +55,6 @@ class GRPODataset(Dataset):
             self.image_patch_size = 14
             self.return_video_metadata = False
 
-        self.processor.image_processor.do_resize = False
-
     def __len__(self):
         return len(self.list_data_dict)
     

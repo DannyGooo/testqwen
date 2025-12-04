@@ -114,9 +114,11 @@ pip install flash-attn --no-build-isolation
 
 ```bash
 conda env create -f environment.yaml
-conda activate train
+conda activate qwen3vl-flash-attn 
 pip install qwen-vl-utils
-pip install flash-attn --no-build-isolation
+# pip install flash-attn --no-build-isolation
+# Install flash-attn 2.7.4.post1 (compatible with GLIBC 2.31)  
+pip install flash-attn==2.7.4.post1 --no-build-isolation
 ```
 
 **Note:** You should install flash-attn after installing the other packages.
