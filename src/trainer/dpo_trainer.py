@@ -87,7 +87,7 @@ class QwenDPOTrainer(DPOTrainer):
         return concatenated_batch
     
 
-    def concatenated_forward(self, model: nn.Module, batch: dict[str, Union[list, torch.LongTensor]]):
+    def concatenated_forward(self, model: nn.Module, batch: dict[str, Union[list, torch.LongTensor]], is_ref_model: bool = False):
 
         num_examples = batch['prompt_input_ids'].shape[0]
         
@@ -122,6 +122,7 @@ class QwenDPOTrainer(DPOTrainer):
         # Flush left to reduce the memory usage
         # [[0, 0, x, x, x, x],  ->  [[x, x, x, x],
         #  [0, x, x, x, 0, 0]]       [x, x, x, 0]]
+        attention_mask = attention_mask.to(torch.int64)  # Convert bool to int for CUDA argmax compatibility
         attention_mask, input_ids, loss_mask = flush_left(attention_mask, input_ids, loss_mask)
 
         model_kwargs["attention_mask"] = attention_mask
@@ -150,10 +151,26 @@ class QwenDPOTrainer(DPOTrainer):
         if self.use_weighting:
             with torch.no_grad():
                 # Eq (2) of the WPO paper: https://huggingface.co/papers/2406.11827
-                logprobs = F.log_softmax(logits, dim=-1)
-                weights_adjustment_factor = torch.logsumexp(2 * logprobs, dim=-1)  # same as sum(probs**2) in log space
-                per_token_logps_adjusted = per_token_logps - weights_adjustment_factor
-                all_weights = (per_token_logps_adjusted * loss_mask).sum(-1) / loss_mask.sum(-1)
+                # Memory-efficient chunked computation to avoid OOM with long sequences
+                # Process one batch element at a time instead of materializing full [batch, seq, vocab] tensor
+                all_weights_list = []
+
+                for i in range(logits.shape[0]):
+                    # Process single batch element: [1, seq_len, vocab_size]
+                    batch_logits = logits[i:i+1]
+
+                    # Compute logsumexp(2 * log_softmax(x)) efficiently
+                    # log_softmax(x) = x - logsumexp(x, dim=-1, keepdim=True)
+                    # logsumexp(2 * log_softmax(x)) = logsumexp(2*x - 2*logsumexp(x))
+                    log_norm = torch.logsumexp(batch_logits, dim=-1, keepdim=True)  # [1, seq, 1]
+                    # weights_factor = logsumexp(2 * (batch_logits - log_norm))
+                    weights_factor = torch.logsumexp(2 * (batch_logits - log_norm), dim=-1)  # [1, seq]
+
+                    per_token_adjusted = per_token_logps[i:i+1] - weights_factor
+                    weight = (per_token_adjusted * loss_mask[i:i+1]).sum(-1) / loss_mask[i:i+1].sum(-1).clamp(min=1e-8)
+                    all_weights_list.append(weight)
+
+                all_weights = torch.cat(all_weights_list, dim=0)
                 chosen_weights = all_weights[:num_examples]
                 rejected_weights = all_weights[num_examples:]
                 output["policy_weights"] = torch.clamp(torch.exp(chosen_weights + rejected_weights), max=1)
@@ -170,6 +187,57 @@ class QwenDPOTrainer(DPOTrainer):
 
         if self.loss_type == "ipo":
             all_logps = all_logps / loss_mask.sum(-1)
+
+        elif self.loss_type == "ipo_divergence":
+            # Divergence-Masked IPO: Focus loss on tokens after divergence point
+            # This is useful for HTML generation where repetition loops start mid-sequence
+            chosen_ids = batch["chosen_input_ids"]      # [batch, seq_len1]
+            rejected_ids = batch["rejected_input_ids"]  # [batch, seq_len2]
+
+            # Pad to same length for comparison
+            max_len = max(chosen_ids.shape[1], rejected_ids.shape[1])
+            chosen_padded = pad_to_length(chosen_ids, max_len, self.padding_value)
+            rejected_padded = pad_to_length(rejected_ids, max_len, self.padding_value)
+
+            # Find first divergence point per example
+            mismatch = (chosen_padded != rejected_padded)  # [batch, max_len]
+
+            # Handle edge case: if completely different (divergence at 0), use full weight
+            # argmax returns 0 for both "no match" and "match at position 0"
+            # Check if first tokens match to distinguish
+            has_common_prefix = (chosen_padded[:, 0] == rejected_padded[:, 0])
+            divergence_idx = mismatch.float().argmax(dim=1)  # First mismatch index
+
+            # Create position mask: 1.0 for tokens at/after divergence, configurable weight before
+            positions = torch.arange(max_len, device=chosen_ids.device).unsqueeze(0)
+            divergence_mask = (positions >= divergence_idx.unsqueeze(1)).float()
+
+            # For samples with no common prefix, set all weights to 1.0
+            divergence_mask = torch.where(
+                (~has_common_prefix).unsqueeze(1).expand_as(divergence_mask),
+                torch.ones_like(divergence_mask),
+                divergence_mask
+            )
+
+            # Apply configurable weighting: pre-divergence gets reduced weight
+            weight_before = getattr(self.args, 'divergence_weight_before', 0.1)
+            divergence_weights = weight_before + (1.0 - weight_before) * divergence_mask
+
+            # Duplicate for chosen and rejected (concatenated in batch)
+            divergence_weights = torch.cat([divergence_weights, divergence_weights], dim=0)
+
+            # Align with per_token_logps shape (may differ due to flush_left and prompt tokens)
+            completion_len = per_token_logps.shape[1]
+            if divergence_weights.shape[1] != completion_len:
+                if divergence_weights.shape[1] > completion_len:
+                    divergence_weights = divergence_weights[:, :completion_len]
+                else:
+                    divergence_weights = pad_to_length(divergence_weights, completion_len, pad_value=1.0)
+
+            # Apply weighted normalization
+            weighted_logps = per_token_logps * divergence_weights
+            weighted_mask = loss_mask.float() * divergence_weights
+            all_logps = weighted_logps.sum(-1) / weighted_mask.sum(-1).clamp(min=1e-8)
 
         output["chosen_logps"] = all_logps[:num_examples]
         output["rejected_logps"] = all_logps[num_examples:]

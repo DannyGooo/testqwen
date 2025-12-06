@@ -208,7 +208,11 @@ class DPOArguments(DPOConfigTRL):
     )
     dpo_loss:str = field(
         default="sigmoid",
-        metadata={"help": "The type of DPO loss to use."}
+        metadata={"help": "The type of DPO loss to use. Options: 'sigmoid', 'ipo', 'ipo_divergence'."}
+    )
+    divergence_weight_before: float = field(
+        default=0.1,
+        metadata={"help": "Weight for tokens before divergence point (0.0-1.0). Only used with 'ipo_divergence' loss."}
     )
 
 @dataclass
